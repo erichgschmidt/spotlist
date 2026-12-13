@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Spotlist — Zero-Terminal spotDL for macOS</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo-dot">♫</span>
+        <div>
+          <h1>Spotlist</h1>
+          <p class="subtitle">macOS Companion for spotDL</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="envBadge" class="badge">Checking spotDL…</span>
+        <button id="revealRootBtn" class="btn btn-secondary" title="Open default music folder in Finder">
+          Reveal Music Folder
+        </button>
+      </div>
+    </header>
+
+    <section class="quick-bar card">
+      <div class="quick-row">
+        <input
+          id="urlInput"
+          type="text"
+          placeholder="Paste Spotify playlist, album, track, or artist URL (or spotify: URI)…"
+          autocomplete="off"
+        />
+        <select id="quickPresetSelect" title="Organization & format preset"></select>
+        <button id="detectBtn" class="btn btn-secondary" title="Detect from Safari, Chrome, Spotify Desktop, or Clipboard">
+          Detect
+        </button>
+        <button id="downloadBtn" class="btn btn-primary">Download</button>
+        <button id="syncAddBtn" class="btn btn-outline">Download &amp; Sync</button>
+      </div>
+      <div class="quick-meta">
+        <span>Saving to: <strong id="currentFolderLabel">~/Music/Spotlist</strong></span>
+        <button id="pickFolderBtn" class="link-btn">Choose Folder…</button>
+      </div>
+      <div id="statusToast" class="toast hidden"></div>
+    </section>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="queue">
+        Queue <span id="queueCount" class="pill">0</span>
+      </button>
+      <button class="tab" data-tab="syncs">
+        Synced Playlists <span id="syncCount" class="pill">0</span>
+      </button>
+      <button class="tab" data-tab="presets">Presets &amp; Settings</button>
+      <button class="tab" data-tab="browsers">Chrome &amp; Safari Setup</button>
+    </nav>
+
+    <main>
+      <section id="tab-queue" class="tab-panel active">
+        <div class="panel-header">
+          <h2>Download Queue &amp; History</h2>
+          <button id="clearFinishedBtn" class="btn btn-secondary btn-sm">Clear Finished</button>
+        </div>
+        <div id="jobsList" class="stack"></div>
+      </section>
+
+      <section id="tab-syncs" class="tab-panel">
+        <div class="panel-header">
+          <h2>Synced Playlists (.spotdl)</h2>
+          <button id="syncAllBtn" class="btn btn-primary btn-sm">Sync All Now</button>
+        </div>
+        <p class="hint">
+          Synced playlists track additions in a <code>.spotdl</code> file inside each playlist folder so you can update them in one click.
+        </p>
+        <div id="syncsList" class="stack"></div>
+      </section>
+
+      <section id="tab-presets" class="tab-panel">
+        <div class="grid-two">
+          <div class="card">
+            <h2>General Settings</h2>
+            <form id="settingsForm" class="form-stack">
+              <label>
+                Default Download Folder
+                <div class="inline-field">
+                  <input id="settingDownloadDir" type="text" />
+                  <button type="button" id="settingPickFolderBtn" class="btn btn-secondary btn-sm">Choose…</button>
+                </div>
+              </label>
+              <label>
+                Default Preset
+                <select id="settingDefaultPreset"></select>
+              </label>
+              <label>
+                Custom spotDL Path (optional — auto-detected by default)
+                <input id="settingSpotdlPath" type="text" placeholder="Leave blank to auto-detect" />
+              </label>
+              <label class="checkbox-row">
+                <input id="settingNotify" type="checkbox" />
+                Show macOS Notification Center alerts when finished
+              </label>
+              <label class="checkbox-row">
+                <input id="settingKeepRemoved" type="checkbox" />
+                Keep locally downloaded songs when removed from a synced playlist (<code>--sync-without-deleting</code>)
+              </label>
+              <button type="submit" class="btn btn-primary">Save Settings</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h2>Add / Edit Preset</h2>
+            <form id="presetForm" class="form-stack">
+              <input id="presetId" type="hidden" />
+              <label>
+                Preset Name
+                <input id="presetName" type="text" required placeholder="e.g. Car USB (MP3 320k)" />
+              </label>
+              <label>
+                Folder &amp; Filename Template (<code>--output</code>)
+                <input id="presetTemplate" type="text" required value="{list-name}/{artists} - {title}.{output-ext}" />
+              </label>
+              <div class="chip-row" id="templateChips">
+                <button type="button" class="chip" data-var="{list-name}">{list-name}</button>
+                <button type="button" class="chip" data-var="{artist}">{artist}</button>
+                <button type="button" class="chip" data-var="{artists}">{artists}</button>
+                <button type="button" class="chip" data-var="{album}">{album}</button>
+                <button type="button" class="chip" data-var="{track-number}">{track-number}</button>
+                <button type="button" class="chip" data-var="{title}">{title}</button>
+                <button type="button" class="chip" data-var="{output-ext}">{output-ext}</button>
+              </div>
+              <div class="inline-two">
+                <label>
+                  Format
+                  <select id="presetFormat">
+                    <option value="mp3">mp3</option>
+                    <option value="m4a">m4a</option>
+                    <option value="flac">flac</option>
+                    <option value="opus">opus</option>
+                    <option value="ogg">ogg</option>
+                    <option value="wav">wav</option>
+                  </select>
+                </label>
+                <label>
+                  Bitrate
+                  <select id="presetBitrate">
+                    <option value="320k">320k</option>
+                    <option value="256k">256k</option>
+                    <option value="192k">192k</option>
+                    <option value="128k">128k</option>
+                    <option value="auto">auto</option>
+                    <option value="disable">disable (native)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="inline-two">
+                <label>
+                  Lyrics Providers (comma-separated)
+                  <input id="presetLyrics" type="text" value="genius, synced" />
+                </label>
+                <label>
+                  Overwrite Existing
+                  <select id="presetOverwrite">
+                    <option value="skip">skip</option>
+                    <option value="force">force</option>
+                    <option value="metadata">metadata</option>
+                  </select>
+                </label>
+              </div>
+              <label class="checkbox-row">
+                <input id="presetLrc" type="checkbox" />
+                Generate sidecar <code>.lrc</code> synced lyrics files
+              </label>
+              <label>
+                Extra spotDL CLI Flags (optional)
+                <input id="presetExtraArgs" type="text" placeholder="e.g. --threads 4 --preload" />
+              </label>
+              <div class="btn-row">
+                <button type="submit" class="btn btn-primary">Save Preset</button>
+                <button type="button" id="presetResetBtn" class="btn btn-secondary">New Preset</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top: 16px;">
+          <h2>Saved Presets</h2>
+          <div id="presetsList" class="stack"></div>
+        </div>
+      </section>
+
+      <section id="tab-browsers" class="tab-panel">
+        <div class="grid-two">
+          <div class="card">
+            <h2>Chrome / Arc / Brave / Edge</h2>
+            <ol class="steps">
+              <li>Open <code>chrome://extensions</code> (or <code>arc://extensions</code> / <code>brave://extensions</code>).</li>
+              <li>Enable <strong>Developer mode</strong> in the top-right corner.</li>
+              <li>Click <strong>Load unpacked</strong> and select the <code>extension/</code> folder inside Spotlist.</li>
+              <li>Open <strong>open.spotify.com</strong> — you'll see native <strong>Download</strong> and <strong>Sync</strong> buttons on playlists, albums, tracks, and artists.</li>
+            </ol>
+          </div>
+          <div class="card">
+            <h2>Safari (Two Easy Ways)</h2>
+            <ol class="steps">
+              <li><strong>Zero-Xcode Option 1 (Menu Bar):</strong> Browse Spotify in Safari, click <strong>♫</strong> in the macOS Menu Bar → <em>Download Active Browser Tab</em>.</li>
+              <li><strong>Zero-Xcode Option 2 (Bookmarklet):</strong> Drag this button to your Safari Favorites Bar and click it on any Spotify page:<br />
+                <a id="safariBookmarklet" class="btn btn-primary btn-sm" style="margin-top:8px; display:inline-block;" href="#">♫ Send to Spotlist</a>
+              </li>
+              <li><strong>Full Safari Extension (if Xcode is installed):</strong> Double-click <code>macos/build-safari-extension.command</code> to package <code>extension/</code> as a native Safari Web Extension.</li>
+            </ol>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

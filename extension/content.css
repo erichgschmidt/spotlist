@@ -1,0 +1,112 @@
+#spotlist-floating-bar {
+  position: fixed;
+  right: 20px;
+  bottom: 96px;
+  z-index: 2147483640;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+}
+
+.spotlist-bar-inner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: rgba(20, 22, 26, 0.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+.spotlist-logo {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: #1db954;
+  color: #06130b;
+  font-weight: 800;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+
+.spotlist-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 7px 13px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.12s ease, background 0.15s ease, opacity 0.15s ease;
+}
+
+.spotlist-btn:hover:not(:disabled) {
+  transform: scale(1.03);
+}
+
+.spotlist-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.spotlist-btn-primary {
+  background: #1db954;
+  color: #07130b;
+}
+
+.spotlist-btn-primary:hover:not(:disabled) {
+  background: #1ed760;
+}
+
+.spotlist-btn-secondary {
+  background: rgba(255, 255, 255, 0.1);
+  color: #f3f5f8;
+}
+
+.spotlist-btn-secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.spotlist-btn-icon {
+  background: transparent;
+  color: #e2e8f0;
+  padding: 6px 8px;
+  font-size: 14px;
+}
+
+.spotlist-bar-status {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  background: rgba(15, 23, 18, 0.96);
+  color: #bbf7d0;
+  border: 1px solid rgba(29, 185, 84, 0.45);
+  border-radius: 10px;
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  max-width: 280px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.spotlist-bar-status.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.spotlist-bar-status.is-error {
+  background: rgba(35, 16, 18, 0.96);
+  color: #fecaca;
+  border-color: rgba(239, 68, 68, 0.5);
+}

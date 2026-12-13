@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Spotlist</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="popup">
+    <header class="header">
+      <div class="brand">
+        <span class="dot">♫</span>
+        <strong>Spotlist</strong>
+      </div>
+      <span id="connStatus" class="status-pill offline">Connecting…</span>
+    </header>
+
+    <section id="offlineBanner" class="banner hidden">
+      Local Mac companion not detected at <code>127.0.0.1:47321</code>.
+      Launch <strong>Spotlist.app</strong> from Applications or run <code>macos/install-mac.command</code>.
+    </section>
+
+    <section class="card">
+      <div class="section-label">Current Page</div>
+      <div id="pageTitle" class="page-title">Open a Spotify playlist, album, or track</div>
+      <div class="row">
+        <select id="presetSelect"></select>
+      </div>
+      <div class="row actions">
+        <button id="downloadPageBtn" class="btn btn-primary" disabled>Download</button>
+        <button id="syncPageBtn" class="btn btn-outline" disabled>Download &amp; Sync</button>
+      </div>
+      <div id="feedback" class="feedback hidden"></div>
+    </section>
+
+    <section class="card">
+      <div class="section-header">
+        <span class="section-label">Recent Queue</span>
+        <button id="syncAllBtn" class="link-btn">Sync All</button>
+      </div>
+      <div id="queueList" class="queue-list"></div>
+    </section>
+
+    <footer class="footer">
+      <button id="revealBtn" class="btn btn-secondary btn-sm">Reveal in Finder</button>
+      <button id="dashboardBtn" class="btn btn-secondary btn-sm">Open Dashboard</button>
+    </footer>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "spotlist",
+  "version": "1.0.0",
+  "description": "Zero-terminal macOS Menu Bar helper, local companion, and browser extension for spotDL",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "npm run test:py && npm run test:js",
+    "test:py": "python -m unittest discover -s tests -p \"test_*.py\" -v",
+    "test:js": "node --test tests/test_extension_utils.mjs",
+    "start:companion": "python -m companion.main --headless"
+  }
+}
