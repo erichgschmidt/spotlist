@@ -71,6 +71,7 @@ class SpotlistRequestHandler(BaseHTTPRequestHandler):
         headers: dict[str, str] = {
             "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
             "Access-Control-Allow-Headers": "Content-Type",
+            "Access-Control-Allow-Private-Network": "true",
             "Vary": "Origin",
         }
         if origin and is_trusted_origin(origin):

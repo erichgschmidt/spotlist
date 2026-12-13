@@ -6,6 +6,7 @@ import argparse
 import signal
 import sys
 import threading
+import traceback
 
 from companion.config import ConfigStore
 from companion.macos_bridge import send_notification
@@ -76,14 +77,22 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if not args.headless and sys.platform == "darwin":
-            started = run_menubar_app(
-                config_store=config_store,
-                queue_manager=queue_manager,
-                sync_manager=sync_manager,
-                dashboard_url=dashboard_url,
-            )
-            if started:
-                return 0
+            try:
+                started = run_menubar_app(
+                    config_store=config_store,
+                    queue_manager=queue_manager,
+                    sync_manager=sync_manager,
+                    dashboard_url=dashboard_url,
+                )
+                if started:
+                    return 0
+            except Exception:
+                print(
+                    "Menu Bar UI encountered an error; continuing in background HTTP companion mode.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                traceback.print_exc(file=sys.stderr)
         server_thread.join()
     except KeyboardInterrupt:
         pass

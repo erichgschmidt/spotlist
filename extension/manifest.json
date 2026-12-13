@@ -29,7 +29,8 @@
   ],
   "host_permissions": [
     "https://open.spotify.com/*",
-    "http://127.0.0.1:47321/*"
+    "http://127.0.0.1:47321/*",
+    "http://localhost:47321/*"
   ],
   "content_scripts": [
     {

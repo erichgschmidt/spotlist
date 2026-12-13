@@ -103,7 +103,11 @@ LAUNCHER
 chmod +x "$APP_BUNDLE/Contents/MacOS/Spotlist"
 
 echo "5/5 Installing login auto-start LaunchAgent..."
-launchctl bootout "gui/$(id -u)" "$LAUNCH_AGENT" >/dev/null 2>&1 || true
+launchctl bootout "gui/$(id -u)" "$LAUNCH_AGENT" >/dev/null 2>&1 || launchctl unload "$LAUNCH_AGENT" >/dev/null 2>&1 || true
+pkill -f "companion.main" >/dev/null 2>&1 || true
+sleep 1
+: > "$LOG_PATH"
+
 sed \
   -e "s|__APP_EXEC__|$APP_BUNDLE/Contents/MacOS/Spotlist|g" \
   -e "s|__LOG_PATH__|$LOG_PATH|g" \
@@ -113,12 +117,24 @@ launchctl bootstrap "gui/$(id -u)" "$LAUNCH_AGENT" 2>/dev/null || launchctl load
 
 echo ""
 echo "Waiting for Spotlist companion to come online..."
+HEALTHY=0
 for _ in $(seq 1 15); do
   if curl -fsS http://127.0.0.1:47321/api/health >/dev/null 2>&1; then
-    break
+    sleep 3
+    if curl -fsS http://127.0.0.1:47321/api/health >/dev/null 2>&1; then
+      HEALTHY=1
+      break
+    fi
   fi
   sleep 1
 done
+
+if [ "$HEALTHY" -ne 1 ]; then
+  echo ""
+  echo "⚠️ Spotlist companion did not stay online. Recent log ($LOG_PATH):"
+  tail -n 30 "$LOG_PATH" || true
+  exit 1
+fi
 
 echo ""
 echo "✅ Spotlist is installed and running in your macOS Menu Bar (♫)!"
