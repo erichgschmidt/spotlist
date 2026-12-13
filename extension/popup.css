@@ -165,6 +165,20 @@ select {
   padding: 0;
 }
 
+.link-btn.danger {
+  color: #fca5a5;
+}
+
+.job-log {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: #a7f3d0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 3px;
+}
+
 .queue-list {
   display: flex;
   flex-direction: column;

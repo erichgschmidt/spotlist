@@ -2,6 +2,7 @@ import {
   enqueueDownload,
   enqueueSync,
   getHealth,
+  getJobs,
   revealInFinder,
 } from "./shared/api_client.js";
 import { parseSpotifyUrl } from "./shared/spotify_url.js";
@@ -105,6 +106,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const res = await getHealth();
         await updateBadge();
         sendResponse({ ok: true, data: res });
+        return;
+      }
+
+      if (message?.type === "SPOTLIST_ACTIVE_JOB") {
+        const res = await getJobs();
+        const active = (res.jobs || []).find(
+          (j) => j.status === "running" || j.status === "queued"
+        );
+        await updateBadge();
+        sendResponse({ ok: true, data: { active: active || null, summary: res.summary } });
         return;
       }
 

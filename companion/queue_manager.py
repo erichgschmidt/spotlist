@@ -23,12 +23,23 @@ from companion.spotdl_runner import (
 )
 from companion.sync_manager import SyncEntry, SyncManager
 
-MAX_LOG_LINES = 80
+MAX_LOG_LINES = 120
 MAX_HISTORY_JOBS = 100
 
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _is_valid_sync_file(path: Path) -> bool:
+    """Return True only if an existing .spotdl file is non-empty valid JSON."""
+    try:
+        if not path.is_file() or path.stat().st_size < 2:
+            return False
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        return isinstance(parsed, (dict, list)) and bool(parsed)
+    except (OSError, ValueError):
+        return False
 
 
 @dataclass
@@ -44,16 +55,20 @@ class Job:
     sync_file: str | None = None
     sync_without_deleting: bool = True
     status: str = "queued"
+    phase: str = "Queued"
     progress: int = 0
     total_tracks: int = 0
     completed_tracks: int = 0
     skipped_tracks: int = 0
+    failed_tracks: int = 0
     current_track: str = ""
+    last_log: str = ""
     logs: list[str] = field(default_factory=list)
     error: str = ""
     command: list[str] = field(default_factory=list)
     created_at: str = field(default_factory=_now_iso)
     started_at: str | None = None
+    last_output_at: str | None = None
     finished_at: str | None = None
 
     @classmethod
@@ -70,16 +85,20 @@ class Job:
             sync_file=data.get("sync_file"),
             sync_without_deleting=bool(data.get("sync_without_deleting", True)),
             status=str(data.get("status", "completed")),
+            phase=str(data.get("phase", "")),
             progress=int(data.get("progress", 0)),
             total_tracks=int(data.get("total_tracks", 0)),
             completed_tracks=int(data.get("completed_tracks", 0)),
             skipped_tracks=int(data.get("skipped_tracks", 0)),
+            failed_tracks=int(data.get("failed_tracks", 0)),
             current_track=str(data.get("current_track", "")),
+            last_log=str(data.get("last_log", "")),
             logs=list(data.get("logs", []))[-MAX_LOG_LINES:],
             error=str(data.get("error", "")),
             command=list(data.get("command", [])),
             created_at=str(data.get("created_at", _now_iso())),
             started_at=data.get("started_at"),
+            last_output_at=data.get("last_output_at"),
             finished_at=data.get("finished_at"),
         )
 
@@ -121,6 +140,7 @@ class QueueManager:
                 job = Job.from_dict(item)
                 if job.status in ("queued", "running"):
                     job.status = "cancelled"
+                    job.phase = "Interrupted"
                     job.error = "Interrupted when companion stopped."
                 self._jobs[job.id] = job
         except (OSError, ValueError, KeyError):
@@ -156,6 +176,12 @@ class QueueManager:
         if self._worker and self._worker.is_alive():
             self._worker.join(timeout=3)
 
+    def _find_active_duplicate(self, url: str, mode: str) -> Job | None:
+        for job in self._jobs.values():
+            if job.url == url and job.mode == mode and job.status in ("queued", "running"):
+                return job
+        return None
+
     def enqueue_download(
         self,
         url: str,
@@ -169,16 +195,19 @@ class QueueManager:
         target_dir = str(Path(output_dir or cfg.download_dir).expanduser())
         display_title = (title or "").strip() or f"Spotify {resource.kind.title()}"
 
-        job = Job(
-            id=uuid.uuid4().hex[:10],
-            mode="download",
-            url=resource.canonical_url,
-            kind=resource.kind,
-            title=display_title,
-            preset_id=preset.id,
-            output_dir=target_dir,
-        )
         with self._lock:
+            dup = self._find_active_duplicate(resource.canonical_url, "download")
+            if dup:
+                return dup
+            job = Job(
+                id=uuid.uuid4().hex[:10],
+                mode="download",
+                url=resource.canonical_url,
+                kind=resource.kind,
+                title=display_title,
+                preset_id=preset.id,
+                output_dir=target_dir,
+            )
             self._jobs[job.id] = job
         self._save_history()
         self._work_queue.put(job.id)
@@ -220,19 +249,22 @@ class QueueManager:
         return [self._enqueue_sync_entry(entry) for entry in self.sync_manager.list_syncs()]
 
     def _enqueue_sync_entry(self, entry: SyncEntry) -> Job:
-        job = Job(
-            id=uuid.uuid4().hex[:10],
-            mode="sync",
-            url=entry.url,
-            kind=entry.kind,
-            title=f"Sync: {entry.name}",
-            preset_id=entry.preset_id,
-            output_dir=entry.output_dir,
-            sync_id=entry.id,
-            sync_file=entry.sync_file,
-            sync_without_deleting=entry.sync_without_deleting,
-        )
         with self._lock:
+            dup = self._find_active_duplicate(entry.url, "sync")
+            if dup:
+                return dup
+            job = Job(
+                id=uuid.uuid4().hex[:10],
+                mode="sync",
+                url=entry.url,
+                kind=entry.kind,
+                title=f"Sync: {entry.name}",
+                preset_id=entry.preset_id,
+                output_dir=entry.output_dir,
+                sync_id=entry.id,
+                sync_file=entry.sync_file,
+                sync_without_deleting=entry.sync_without_deleting,
+            )
             self._jobs[job.id] = job
         self._save_history()
         self._work_queue.put(job.id)
@@ -247,8 +279,11 @@ class QueueManager:
                 self._cancelled.add(job_id)
                 if job.status == "queued":
                     job.status = "cancelled"
+                    job.phase = "Cancelled"
                     job.finished_at = _now_iso()
                     self._save_history()
+                else:
+                    job.phase = "Cancelling…"
             return job
 
     def retry_job(self, job_id: str) -> Job:
@@ -317,12 +352,15 @@ class QueueManager:
             if not job or job_id in self._cancelled:
                 if job and job.status != "cancelled":
                     job.status = "cancelled"
+                    job.phase = "Cancelled"
                     job.finished_at = _now_iso()
                     self._save_history()
                 return
             job.status = "running"
+            job.phase = "Starting spotDL…"
             job.started_at = _now_iso()
-            job.progress = 5
+            job.last_output_at = job.started_at
+            job.progress = 3
 
         cfg = self.config_store.load()
         preset = cfg.get_preset(job.preset_id)
@@ -333,7 +371,10 @@ class QueueManager:
             if job.mode == "sync" and job.sync_file:
                 sync_file = Path(job.sync_file).expanduser()
                 sync_file.parent.mkdir(parents=True, exist_ok=True)
-                use_url = None if sync_file.exists() else job.url
+                has_valid_sync = _is_valid_sync_file(sync_file)
+                if not has_valid_sync and sync_file.exists():
+                    sync_file.unlink(missing_ok=True)
+                use_url = None if has_valid_sync else job.url
                 cmd = build_sync_command(
                     spotdl_bin=spotdl_bin,
                     sync_file=sync_file,
@@ -357,10 +398,15 @@ class QueueManager:
 
         def handle_line(line: str) -> None:
             event = parse_progress_line(line)
+            now = _now_iso()
             with self._lock:
+                job.last_output_at = now
+                job.last_log = line[:180]
                 job.logs.append(line)
                 if len(job.logs) > MAX_LOG_LINES:
                     job.logs = job.logs[-MAX_LOG_LINES:]
+                if "phase" in event:
+                    job.phase = str(event["phase"])
                 if "total_tracks" in event:
                     job.total_tracks = int(event["total_tracks"])
                 if "title" in event and job.title.startswith("Spotify "):
@@ -371,9 +417,14 @@ class QueueManager:
                 if event.get("track_skipped"):
                     job.skipped_tracks += 1
                     job.current_track = str(event.get("current_track", ""))
-                processed = job.completed_tracks + job.skipped_tracks
+                if event.get("track_failed"):
+                    job.failed_tracks += 1
+                processed = job.completed_tracks + job.skipped_tracks + job.failed_tracks
                 if job.total_tracks > 0:
-                    job.progress = min(99, max(5, int((processed / job.total_tracks) * 100)))
+                    pct = int((processed / job.total_tracks) * 95) + 3
+                    job.progress = min(98, max(5, pct))
+                    if processed >= job.total_tracks and job.mode == "sync":
+                        job.phase = "Finalizing .spotdl sync file…"
 
         try:
             exit_code = self.executor.run(
@@ -408,12 +459,22 @@ class QueueManager:
             job.finished_at = _now_iso()
             if status == "completed":
                 job.progress = 100
+                job.phase = (
+                    f"Done ({job.failed_tracks} track error(s))"
+                    if job.failed_tracks > 0
+                    else "Completed"
+                )
+            elif status == "cancelled":
+                job.phase = "Cancelled"
+            else:
+                job.phase = "Failed"
         if job.mode == "sync" and job.sync_id:
             clean_name = job.title.removeprefix("Sync: ").strip()
             self.sync_manager.mark_synced(
                 job.sync_id,
                 status=status,
-                tracks_count=job.total_tracks or (job.completed_tracks + job.skipped_tracks),
+                tracks_count=job.total_tracks
+                or (job.completed_tracks + job.skipped_tracks),
                 resolved_name=clean_name,
             )
         self._save_history()

@@ -8,6 +8,7 @@ import {
   getJobs,
   revealInFinder,
   runSyncAll,
+  updateConfig,
 } from "./shared/api_client.js";
 import { formatResourceLabel, parseSpotifyUrl } from "./shared/spotify_url.js";
 
@@ -16,6 +17,8 @@ const $ = (id) => document.getElementById(id);
 let currentResource = null;
 let currentTitle = "";
 let online = false;
+let lastPresetSig = "";
+const cancellingIds = new Set();
 
 function showFeedback(text, isError = false) {
   const el = $("feedback");
@@ -43,7 +46,8 @@ async function detectActiveTab() {
   if (parsed) {
     $("pageTitle").textContent = `${formatResourceLabel(parsed.kind)}: ${currentTitle || parsed.id}`;
   } else {
-    $("pageTitle").textContent = "Navigate to a track, album, or playlist on open.spotify.com";
+    $("pageTitle").textContent =
+      "Navigate to a track, album, or playlist on open.spotify.com";
   }
   updateActionButtons();
 }
@@ -64,15 +68,27 @@ async function refreshCompanion() {
     $("offlineBanner").classList.add("hidden");
 
     const [{ config }, { jobs }] = await Promise.all([getConfig(), getJobs()]);
+    for (const j of jobs) {
+      if (j.status !== "running" && j.status !== "queued") {
+        cancellingIds.delete(j.id);
+      }
+    }
+
+    const presetSig = JSON.stringify([
+      config.default_preset_id,
+      config.presets.map((p) => [p.id, p.name]),
+    ]);
     const select = $("presetSelect");
-    const prev = select.value;
-    select.innerHTML = config.presets
-      .map(
-        (p) =>
-          `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`
-      )
-      .join("");
-    select.value = prev || config.default_preset_id;
+    if (presetSig !== lastPresetSig && document.activeElement !== select) {
+      lastPresetSig = presetSig;
+      select.innerHTML = config.presets
+        .map(
+          (p) =>
+            `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`
+        )
+        .join("");
+      select.value = config.default_preset_id;
+    }
 
     renderJobs(jobs.slice(0, 5));
   } catch {
@@ -94,26 +110,49 @@ function renderJobs(jobs) {
   list.innerHTML = jobs
     .map((job) => {
       const active = job.status === "running" || job.status === "queued";
-      const sub = job.total_tracks
-        ? `${job.status} • ${job.completed_tracks + job.skipped_tracks}/${job.total_tracks}`
-        : job.status;
+      const isCancelling =
+        cancellingIds.has(job.id) || job.phase === "Cancelling…";
+      const processed =
+        (job.completed_tracks || 0) +
+        (job.skipped_tracks || 0) +
+        (job.failed_tracks || 0);
+      const counts = job.total_tracks
+        ? `${processed}/${job.total_tracks} (${job.progress || 0}%)`
+        : `${job.progress || 0}%`;
+      const phase = job.phase || job.status;
+      const sub = active ? `${phase} • ${counts}` : `${phase} • ${counts}`;
+      const logSnippet =
+        active && job.last_log
+          ? `<div class="job-log">${escapeHtml(job.last_log)}</div>`
+          : "";
       return `
         <div class="job-row">
           <div class="job-top">
             <span class="job-name">${escapeHtml(job.title)}</span>
             ${
               active
-                ? `<button class="link-btn" data-cancel="${escapeHtml(job.id)}">Cancel</button>`
+                ? `<button class="link-btn danger" data-cancel="${escapeHtml(job.id)}"${isCancelling ? " disabled" : ""}>${isCancelling ? "Cancelling…" : "Cancel"}</button>`
                 : `<button class="link-btn" data-reveal="${escapeHtml(job.output_dir)}">Finder</button>`
             }
           </div>
           <div class="job-sub">${escapeHtml(sub)}</div>
+          ${logSnippet}
           <div class="bar"><div class="bar-fill" style="width:${job.progress || 0}%"></div></div>
         </div>
       `;
     })
     .join("");
 }
+
+$("presetSelect").addEventListener("change", async () => {
+  try {
+    await updateConfig({ default_preset_id: $("presetSelect").value });
+    lastPresetSig = "";
+    showFeedback("Default preset synced across Chrome & Dashboard.");
+  } catch (err) {
+    showFeedback(err.message, true);
+  }
+});
 
 $("downloadPageBtn").addEventListener("click", async () => {
   if (!currentResource) return;
@@ -148,7 +187,9 @@ $("syncPageBtn").addEventListener("click", async () => {
 $("syncAllBtn").addEventListener("click", async () => {
   try {
     const { count } = await runSyncAll();
-    showFeedback(count ? `Queued ${count} synced playlist(s).` : "No synced playlists yet.");
+    showFeedback(
+      count ? `Queued ${count} synced playlist(s).` : "No synced playlists yet."
+    );
     refreshCompanion();
   } catch (err) {
     showFeedback(err.message, true);
@@ -170,8 +211,12 @@ $("dashboardBtn").addEventListener("click", () => {
 $("queueList").addEventListener("click", async (e) => {
   const cancelBtn = e.target.closest("[data-cancel]");
   if (cancelBtn) {
-    await cancelJob(cancelBtn.dataset.cancel);
-    refreshCompanion();
+    const id = cancelBtn.dataset.cancel;
+    cancellingIds.add(id);
+    cancelBtn.textContent = "Cancelling…";
+    cancelBtn.disabled = true;
+    await cancelJob(id);
+    setTimeout(refreshCompanion, 350);
     return;
   }
   const revealBtn = e.target.closest("[data-reveal]");
@@ -182,4 +227,4 @@ $("queueList").addEventListener("click", async (e) => {
 
 await detectActiveTab();
 await refreshCompanion();
-setInterval(refreshCompanion, 2500);
+setInterval(refreshCompanion, 1500);

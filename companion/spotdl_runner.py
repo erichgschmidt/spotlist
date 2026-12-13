@@ -6,8 +6,10 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -27,9 +29,20 @@ _URI_RE = re.compile(
     r"^spotify:(track|album|playlist|artist):([A-Za-z0-9]{10,40})$",
     re.IGNORECASE,
 )
-_FOUND_RE = re.compile(r"Found\s+(\d+)\s+songs?\s+in\s+(.+?)\s*\(([^)]+)\)", re.IGNORECASE)
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_FOUND_RE = re.compile(
+    r"Found\s+(\d+)\s+songs?\s+in\s+(.+?)\s*\(([^)]+)\)", re.IGNORECASE
+)
 _DOWNLOADED_RE = re.compile(r'Downloaded\s+"([^"]+)"', re.IGNORECASE)
 _SKIPPING_RE = re.compile(r"Skipping\s+(.+?)(?:\s*\(|$)", re.IGNORECASE)
+_ERROR_LINE_RE = re.compile(
+    r"(AudioProviderError|LookupError|FFmpegError|DownloaderError|Error downloading|Failed to download)",
+    re.IGNORECASE,
+)
+_RATE_LIMIT_RE = re.compile(
+    r"(rate(?:/request)?[\s-]?limit|retry will occur after:?\s+\d+|\b429\b)",
+    re.IGNORECASE,
+)
 
 
 class SpotdlCommandError(ValueError):
@@ -109,11 +122,21 @@ def _preset_flags(output_dir: Path, preset: Preset) -> list[str]:
         flags.extend(preset.lyrics)
     if preset.generate_lrc:
         flags.append("--generate-lrc")
+
+    extra_tokens: list[str] = []
     if preset.extra_args.strip():
         try:
-            flags.extend(shlex.split(preset.extra_args))
+            extra_tokens = shlex.split(preset.extra_args)
         except ValueError as exc:
             raise SpotdlCommandError(f"Invalid extra spotdl flags: {exc}") from exc
+
+    # Use plain line-buffered output and surface per-track errors cleanly
+    if "--simple-tui" not in extra_tokens:
+        flags.append("--simple-tui")
+    if "--print-errors" not in extra_tokens:
+        flags.append("--print-errors")
+
+    flags.extend(extra_tokens)
     return flags
 
 
@@ -155,9 +178,14 @@ def build_sync_command(
     return cmd
 
 
+def clean_output_line(line: str) -> str:
+    """Strip ANSI escape sequences and control noise from a spotdl output line."""
+    return _ANSI_RE.sub("", line or "").strip()
+
+
 def parse_progress_line(line: str) -> dict[str, object]:
-    """Extract structured progress metadata from a spotdl stdout line."""
-    text = (line or "").strip()
+    """Extract structured progress metadata and phase from a spotdl stdout line."""
+    text = clean_output_line(line)
     if not text:
         return {}
 
@@ -166,6 +194,7 @@ def parse_progress_line(line: str) -> dict[str, object]:
         return {
             "total_tracks": int(found.group(1)),
             "title": found.group(2).strip(),
+            "phase": "Downloading tracks…",
         }
 
     downloaded = _DOWNLOADED_RE.search(text)
@@ -173,6 +202,7 @@ def parse_progress_line(line: str) -> dict[str, object]:
         return {
             "track_done": True,
             "current_track": downloaded.group(1).strip(),
+            "phase": "Downloading tracks…",
         }
 
     skipping = _SKIPPING_RE.search(text)
@@ -180,7 +210,29 @@ def parse_progress_line(line: str) -> dict[str, object]:
         return {
             "track_skipped": True,
             "current_track": skipping.group(1).strip(),
+            "phase": "Checking existing tracks…",
         }
+
+    if _RATE_LIMIT_RE.search(text):
+        return {
+            "phase": "Spotify API rate limit — waiting to retry…",
+            "rate_limited": True,
+        }
+
+    if _ERROR_LINE_RE.search(text):
+        return {
+            "track_failed": True,
+            "error_line": text,
+            "phase": "Downloading (some tracks had errors)…",
+        }
+
+    lower = text.lower()
+    if "processing query" in lower or "fetching" in lower:
+        return {"phase": "Fetching Spotify metadata…"}
+    if "saved" in lower and ".spotdl" in lower:
+        return {"phase": "Updating .spotdl sync file…"}
+    if "deleting" in lower or "deleted" in lower:
+        return {"phase": "Cleaning removed playlist tracks…"}
 
     return {}
 
@@ -230,11 +282,42 @@ def check_environment(configured_spotdl: str = "") -> dict[str, object]:
         "ffmpeg_found": bool(ffmpeg_bin),
         "ffmpeg_path": ffmpeg_bin or "",
         "platform": sys.platform,
+        "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
     }
 
 
+def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
+    """Reliably terminate spotdl and any child ffmpeg/yt-dlp subprocesses."""
+    if proc.poll() is not None:
+        return
+
+    if sys.platform != "win32":
+        try:
+            pgid = os.getpgid(proc.pid)
+            os.killpg(pgid, signal.SIGTERM)
+        except OSError:
+            proc.terminate()
+    else:
+        proc.terminate()
+
+    try:
+        proc.wait(timeout=1.5)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+
+    if sys.platform != "win32":
+        try:
+            pgid = os.getpgid(proc.pid)
+            os.killpg(pgid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+    else:
+        proc.kill()
+
+
 class SubprocessExecutor:
-    """Executes spotdl as a child process without shell interpolation."""
+    """Executes spotdl non-interactively with immediate process-group cancellation."""
 
     def run(
         self,
@@ -245,33 +328,64 @@ class SubprocessExecutor:
     ) -> int:
         cwd.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
-        extra_paths = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".spotlist/venv/bin")]
+        extra_paths = [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            str(Path.home() / ".spotlist/venv/bin"),
+        ]
         env["PATH"] = os.pathsep.join(extra_paths + [env.get("PATH", "")])
         env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUNBUFFERED"] = "1"
+        env["NO_COLOR"] = "1"
 
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(cwd),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            env=env,
-        )
+        popen_kwargs: dict[str, object] = {
+            "cwd": str(cwd),
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "bufsize": 1,
+            "env": env,
+        }
+        if sys.platform != "win32":
+            popen_kwargs["start_new_session"] = True
+
+        proc = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[arg-type]
+        done_event = threading.Event()
+
+        def cancel_watcher() -> None:
+            while not done_event.wait(0.2):
+                if is_cancelled():
+                    _terminate_process_tree(proc)
+                    return
+
+        watcher = threading.Thread(target=cancel_watcher, daemon=True)
+        watcher.start()
+
         assert proc.stdout is not None
         try:
-            for raw_line in proc.stdout:
-                if is_cancelled():
-                    proc.terminate()
+            while True:
+                raw_line = proc.stdout.readline()
+                if not raw_line:
                     break
-                line = raw_line.rstrip("\r\n")
-                if line:
-                    on_line(line)
-            if is_cancelled() and proc.poll() is None:
-                proc.terminate()
+                if is_cancelled():
+                    _terminate_process_tree(proc)
+                    break
+                for segment in raw_line.replace("\r", "\n").splitlines():
+                    cleaned = clean_output_line(segment)
+                    if cleaned:
+                        on_line(cleaned)
+            return proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            _terminate_process_tree(proc)
             return proc.wait()
         finally:
-            if proc.poll() is None:
-                proc.kill()
+            done_event.set()
+            _terminate_process_tree(proc)
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+            watcher.join(timeout=1)

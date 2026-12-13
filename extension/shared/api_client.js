@@ -35,6 +35,13 @@ export function getConfig() {
   return request("/api/config");
 }
 
+export function updateConfig(updates) {
+  return request("/api/config", {
+    method: "PUT",
+    body: JSON.stringify(updates),
+  });
+}
+
 export function getJobs() {
   return request("/api/jobs");
 }

@@ -136,7 +136,7 @@ class SpotlistRequestHandler(BaseHTTPRequestHandler):
         if path == "/" or path == "/index.html":
             self._send_file(WEB_DIR / "index.html")
             return
-        if path in ("/styles.css", "/app.js"):
+        if path in ("/styles.css", "/render.js", "/app.js"):
             self._send_file(WEB_DIR / path.lstrip("/"))
             return
 

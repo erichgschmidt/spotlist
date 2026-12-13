@@ -154,6 +154,68 @@ class TestQueueManager(unittest.TestCase):
         finally:
             queue.stop()
 
+    def test_cancels_silent_hanging_subprocess_promptly(self):
+        import sys
+        from companion.spotdl_runner import SubprocessExecutor
+
+        executor = SubprocessExecutor()
+        cancelled = False
+
+        def cancel_soon():
+            nonlocal cancelled
+            time.sleep(0.35)
+            cancelled = True
+
+        import threading
+
+        t = threading.Thread(target=cancel_soon, daemon=True)
+        t.start()
+
+        start = time.monotonic()
+        # Spawn a silent hanging python subprocess that emits no newlines
+        executor.run(
+            cmd=[sys.executable, "-c", "import time; time.sleep(30)"],
+            cwd=self.base_dir,
+            on_line=lambda _: None,
+            is_cancelled=lambda: cancelled,
+        )
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 3.0, "Cancelling a silent hanging process should not block")
+
+    def test_corrupt_empty_sync_file_is_recreated_from_url(self):
+        executor = FakeExecutor()
+        queue = QueueManager(
+            config_store=self.config_store,
+            sync_manager=self.sync_manager,
+            executor=executor,
+            history_path=self.base_dir / "history.json",
+        )
+        queue.start()
+        try:
+            entry = self.sync_manager.add_or_update(
+                url="https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+                name="Broken Sync",
+                output_dir=str(self.base_dir / "Music"),
+                preset_id="playlist-mp3",
+            )
+            sync_path = Path(entry.sync_file)
+            sync_path.parent.mkdir(parents=True, exist_ok=True)
+            sync_path.write_text("", encoding="utf-8")  # 0-byte corrupt .spotdl
+
+            job = queue.enqueue_sync_by_id(entry.id)
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                state = queue.get_job(job.id)
+                if state and state.status in ("completed", "failed"):
+                    break
+                time.sleep(0.05)
+
+            self.assertEqual(queue.get_job(job.id).status, "completed")
+            invoked_cmd = executor.invocations[0]["cmd"]
+            self.assertIn("--save-file", invoked_cmd)
+        finally:
+            queue.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

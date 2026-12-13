@@ -5,6 +5,33 @@
 
   let lastUrl = "";
   let toastTimeout = null;
+  let pollingActive = false;
+
+  async function pollActiveProgress() {
+    const bar = document.getElementById(BAR_ID);
+    if (!bar || bar.style.display === "none") return;
+    const res = await sendAction("SPOTLIST_ACTIVE_JOB", {});
+    if (!res.ok) return;
+    const active = res.data?.active;
+    const status = bar.querySelector(".spotlist-bar-status");
+    if (!status) return;
+    if (active) {
+      pollingActive = true;
+      const done =
+        (active.completed_tracks || 0) +
+        (active.skipped_tracks || 0) +
+        (active.failed_tracks || 0);
+      const countLabel = active.total_tracks
+        ? `${done}/${active.total_tracks}`
+        : `${active.progress || 0}%`;
+      status.textContent = `${active.phase || "Working…"} • ${countLabel}`;
+      status.classList.remove("is-error");
+      status.classList.add("is-visible");
+    } else if (pollingActive) {
+      pollingActive = false;
+      showStatus(bar, "Spotlist finished! Click 📁 to reveal in Finder.");
+    }
+  }
 
   function parsePage(url) {
     const match = (url || "").match(URL_RE);
@@ -96,6 +123,7 @@
           if (res.ok) {
             const label = action === "sync" ? "Syncing" : "Queued";
             showStatus(bar, `${label}: ${title || current.kind}`);
+            pollingActive = true;
           } else {
             showStatus(
               bar,
@@ -148,4 +176,7 @@
 
   syncWithLocation();
   setInterval(syncWithLocation, 1000);
+  setInterval(() => {
+    if (pollingActive) pollActiveProgress();
+  }, 2000);
 })();

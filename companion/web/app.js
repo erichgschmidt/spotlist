@@ -1,9 +1,14 @@
 (() => {
+  const { escapeHtml, renderJobsHtml, renderSyncsHtml, renderPresetsHtml } =
+    window.SpotlistRender;
+
   const state = {
     config: null,
+    configSig: "",
     jobs: [],
     syncs: [],
     expandedLogs: new Set(),
+    cancellingIds: new Set(),
   };
 
   const $ = (id) => document.getElementById(id);
@@ -30,22 +35,17 @@
     toastTimer = setTimeout(() => el.classList.add("hidden"), 4500);
   }
 
-  function escapeHtml(text) {
-    const div = document.createElement("div");
-    div.textContent = text == null ? "" : String(text);
-    return div.innerHTML;
-  }
-
   async function loadHealth() {
     try {
       const data = await api("/api/health");
       const badge = $("envBadge");
       const env = data.environment || {};
+      const py = env.python_version ? ` • Py ${env.python_version}` : "";
       if (env.spotdl_found && env.ffmpeg_found) {
-        badge.textContent = "spotDL + ffmpeg Ready";
+        badge.textContent = `spotDL + ffmpeg Ready${py}`;
         badge.className = "badge ok";
       } else if (env.spotdl_found) {
-        badge.textContent = "spotDL Ready (ffmpeg missing)";
+        badge.textContent = `spotDL Ready (ffmpeg missing)${py}`;
         badge.className = "badge warn";
       } else {
         badge.textContent = "spotDL not found — run Mac installer";
@@ -57,146 +57,70 @@
     }
   }
 
-  async function loadConfig() {
+  async function loadConfig(forceFormUpdate = false) {
     const { config } = await api("/api/config");
+    const sig = JSON.stringify({
+      download_dir: config.download_dir,
+      default_preset_id: config.default_preset_id,
+      presets: config.presets.map((p) => [p.id, p.name]),
+    });
+    const changed = sig !== state.configSig;
     state.config = config;
-    $("currentFolderLabel").textContent = config.download_dir;
-    $("settingDownloadDir").value = config.download_dir;
-    $("settingSpotdlPath").value = config.spotdl_path || "";
-    $("settingNotify").checked = Boolean(config.notify_on_complete);
-    $("settingKeepRemoved").checked = Boolean(config.sync_without_deleting_default);
+    state.configSig = sig;
 
-    const optionsHtml = config.presets
-      .map(
-        (p) =>
-          `<option value="${escapeHtml(p.id)}"${
-            p.id === config.default_preset_id ? " selected" : ""
-          }>${escapeHtml(p.name)}</option>`
-      )
-      .join("");
-    $("quickPresetSelect").innerHTML = optionsHtml;
-    $("settingDefaultPreset").innerHTML = optionsHtml;
-    renderPresets();
+    $("currentFolderLabel").textContent = config.download_dir;
+
+    if (changed || forceFormUpdate) {
+      const optionsHtml = config.presets
+        .map(
+          (p) =>
+            `<option value="${escapeHtml(p.id)}"${
+              p.id === config.default_preset_id ? " selected" : ""
+            }>${escapeHtml(p.name)}</option>`
+        )
+        .join("");
+
+      const quickSelect = $("quickPresetSelect");
+      if (document.activeElement !== quickSelect) {
+        quickSelect.innerHTML = optionsHtml;
+        quickSelect.value = config.default_preset_id;
+      }
+
+      const settingsActive = document.activeElement?.closest("#settingsForm");
+      if (!settingsActive || forceFormUpdate) {
+        $("settingDownloadDir").value = config.download_dir;
+        $("settingSpotdlPath").value = config.spotdl_path || "";
+        $("settingNotify").checked = Boolean(config.notify_on_complete);
+        $("settingKeepRemoved").checked = Boolean(config.sync_without_deleting_default);
+        $("settingDefaultPreset").innerHTML = optionsHtml;
+        $("settingDefaultPreset").value = config.default_preset_id;
+      }
+      $("presetsList").innerHTML = renderPresetsHtml(state.config);
+    }
   }
 
   async function loadJobs() {
     const { jobs, summary } = await api("/api/jobs");
     state.jobs = jobs;
-    $("queueCount").textContent = summary.pending > 0 ? `${summary.pending} active` : String(jobs.length);
-    renderJobs();
+    for (const j of jobs) {
+      if (j.status !== "running" && j.status !== "queued") {
+        state.cancellingIds.delete(j.id);
+      }
+    }
+    $("queueCount").textContent =
+      summary.pending > 0 ? `${summary.pending} active` : String(jobs.length);
+    $("jobsList").innerHTML = renderJobsHtml(
+      state.jobs,
+      state.expandedLogs,
+      state.cancellingIds
+    );
   }
 
   async function loadSyncs() {
     const { syncs } = await api("/api/syncs");
     state.syncs = syncs;
     $("syncCount").textContent = String(syncs.length);
-    renderSyncs();
-  }
-
-  function renderJobs() {
-    const container = $("jobsList");
-    if (!state.jobs.length) {
-      container.innerHTML = `<div class="empty-state">No downloads yet. Paste a Spotify link above or click <strong>Download</strong> on open.spotify.com.</div>`;
-      return;
-    }
-
-    container.innerHTML = state.jobs
-      .map((job) => {
-        const showLogs = state.expandedLogs.has(job.id);
-        const trackMeta = job.total_tracks
-          ? `${job.completed_tracks + job.skipped_tracks}/${job.total_tracks} tracks`
-          : job.current_track || job.kind;
-        const canCancel = job.status === "queued" || job.status === "running";
-        const canRetry = job.status === "failed" || job.status === "cancelled";
-        return `
-          <div class="item-card">
-            <div class="item-top">
-              <div>
-                <div class="item-title">
-                  <span class="status-tag status-${escapeHtml(job.status)}">${escapeHtml(job.status)}</span>
-                  ${escapeHtml(job.title)}
-                </div>
-                <div class="item-meta">
-                  ${escapeHtml(trackMeta)} • Preset: <code>${escapeHtml(job.preset_id)}</code> • Folder: <code>${escapeHtml(job.output_dir)}</code>
-                </div>
-                ${job.error ? `<div class="item-meta" style="color:#fca5a5;">${escapeHtml(job.error)}</div>` : ""}
-              </div>
-              <div class="item-actions">
-                <button class="btn btn-secondary btn-sm" data-action="reveal" data-path="${escapeHtml(job.output_dir)}">Finder</button>
-                <button class="btn btn-secondary btn-sm" data-action="logs" data-id="${escapeHtml(job.id)}">${showLogs ? "Hide Logs" : "Logs"}</button>
-                ${canCancel ? `<button class="btn btn-danger btn-sm" data-action="cancel" data-id="${escapeHtml(job.id)}">Cancel</button>` : ""}
-                ${canRetry ? `<button class="btn btn-outline btn-sm" data-action="retry" data-id="${escapeHtml(job.id)}">Retry</button>` : ""}
-              </div>
-            </div>
-            <div class="progress-bar"><div class="progress-fill" style="width:${job.progress || 0}%"></div></div>
-            ${showLogs ? `<div class="logs-box">${escapeHtml((job.logs || []).join("\n") || "Waiting for spotDL output…")}</div>` : ""}
-          </div>
-        `;
-      })
-      .join("");
-  }
-
-  function renderSyncs() {
-    const container = $("syncsList");
-    if (!state.syncs.length) {
-      container.innerHTML = `<div class="empty-state">No synced playlists yet. Paste a playlist URL above and click <strong>Download &amp; Sync</strong>.</div>`;
-      return;
-    }
-
-    container.innerHTML = state.syncs
-      .map((entry) => {
-        const syncedAt = entry.last_synced_at
-          ? new Date(entry.last_synced_at).toLocaleString()
-          : "Never";
-        const modeLabel = entry.sync_without_deleting ? "Keep removed tracks" : "Mirror (delete removed)";
-        return `
-          <div class="item-card">
-            <div class="item-top">
-              <div>
-                <div class="item-title">${escapeHtml(entry.name)}</div>
-                <div class="item-meta">
-                  Last sync: ${escapeHtml(syncedAt)} (${escapeHtml(entry.last_status)}) • ${entry.tracks_count || 0} tracks • ${escapeHtml(modeLabel)}
-                </div>
-                <div class="item-meta"><code>${escapeHtml(entry.sync_file)}</code></div>
-              </div>
-              <div class="item-actions">
-                <button class="btn btn-primary btn-sm" data-sync-action="run" data-id="${escapeHtml(entry.id)}">Sync Now</button>
-                <button class="btn btn-secondary btn-sm" data-sync-action="reveal" data-path="${escapeHtml(entry.sync_file)}">Finder</button>
-                <button class="btn btn-danger btn-sm" data-sync-action="delete" data-id="${escapeHtml(entry.id)}">Remove</button>
-              </div>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
-  }
-
-  function renderPresets() {
-    const container = $("presetsList");
-    if (!state.config) return;
-    container.innerHTML = state.config.presets
-      .map(
-        (preset) => `
-          <div class="item-card">
-            <div class="item-top">
-              <div>
-                <div class="item-title">
-                  ${escapeHtml(preset.name)}
-                  ${preset.id === state.config.default_preset_id ? `<span class="status-tag status-completed" style="margin-left:6px;">Default</span>` : ""}
-                </div>
-                <div class="item-meta">
-                  <code>${escapeHtml(preset.output_template)}</code> • ${escapeHtml(preset.audio_format.toUpperCase())} (${escapeHtml(preset.bitrate)}) • Lyrics: ${escapeHtml((preset.lyrics || []).join(", ") || "none")}
-                </div>
-              </div>
-              <div class="item-actions">
-                <button class="btn btn-secondary btn-sm" data-preset-action="edit" data-id="${escapeHtml(preset.id)}">Edit</button>
-                <button class="btn btn-danger btn-sm" data-preset-action="delete" data-id="${escapeHtml(preset.id)}">Delete</button>
-              </div>
-            </div>
-          </div>
-        `
-      )
-      .join("");
+    $("syncsList").innerHTML = renderSyncsHtml(state.syncs);
   }
 
   function setupSafariBookmarklet() {
@@ -213,6 +137,18 @@
         btn.classList.add("active");
         $(`tab-${btn.dataset.tab}`).classList.add("active");
       });
+    });
+
+    $("quickPresetSelect").addEventListener("change", async () => {
+      try {
+        await api("/api/config", {
+          method: "PUT",
+          body: JSON.stringify({ default_preset_id: $("quickPresetSelect").value }),
+        });
+        await loadConfig();
+      } catch (err) {
+        showToast(err.message, true);
+      }
     });
 
     $("downloadBtn").addEventListener("click", async () => {
@@ -252,7 +188,10 @@
       try {
         const { detected } = await api("/api/system/detect");
         if (!detected) {
-          return showToast("No Spotify link found in Clipboard, Safari, Chrome, or Spotify Desktop.", true);
+          return showToast(
+            "No Spotify link found in Clipboard, Safari, Chrome, or Spotify Desktop.",
+            true
+          );
         }
         $("urlInput").value = detected.url;
         showToast(`Detected from ${detected.source}: ${detected.title}`);
@@ -269,9 +208,11 @@
         });
         if (path) {
           showToast(`Download folder set to ${path}`);
-          await loadConfig();
+          await loadConfig(true);
         } else {
-          showToast("Native Finder folder picker is available on macOS (or edit the folder path under Settings).");
+          showToast(
+            "Native Finder folder picker is available on macOS (or edit the folder path under Settings)."
+          );
         }
       } catch (err) {
         showToast(err.message, true);
@@ -309,10 +250,21 @@
         const id = btn.dataset.id;
         if (state.expandedLogs.has(id)) state.expandedLogs.delete(id);
         else state.expandedLogs.add(id);
-        renderJobs();
+        $("jobsList").innerHTML = renderJobsHtml(
+          state.jobs,
+          state.expandedLogs,
+          state.cancellingIds
+        );
       } else if (action === "cancel") {
-        await api(`/api/jobs/${btn.dataset.id}/cancel`, { method: "POST" });
-        loadJobs();
+        const id = btn.dataset.id;
+        state.cancellingIds.add(id);
+        $("jobsList").innerHTML = renderJobsHtml(
+          state.jobs,
+          state.expandedLogs,
+          state.cancellingIds
+        );
+        await api(`/api/jobs/${id}/cancel`, { method: "POST" });
+        setTimeout(() => loadJobs().catch(() => {}), 400);
       } else if (action === "retry") {
         await api(`/api/jobs/${btn.dataset.id}/retry`, { method: "POST" });
         loadJobs();
@@ -352,7 +304,7 @@
           }),
         });
         showToast("Settings saved.");
-        await loadConfig();
+        await loadConfig(true);
         await loadHealth();
       } catch (err) {
         showToast(err.message, true);
@@ -395,7 +347,7 @@
         showToast(`Saved preset "${name}".`);
         $("presetForm").reset();
         $("presetId").value = "";
-        await loadConfig();
+        await loadConfig(true);
       } catch (err) {
         showToast(err.message, true);
       }
@@ -427,7 +379,7 @@
         try {
           await api(`/api/presets/${id}`, { method: "DELETE" });
           showToast("Preset deleted.");
-          await loadConfig();
+          await loadConfig(true);
         } catch (err) {
           showToast(err.message, true);
         }
@@ -438,11 +390,12 @@
   async function init() {
     bindEvents();
     setupSafariBookmarklet();
-    await Promise.all([loadHealth(), loadConfig(), loadJobs(), loadSyncs()]);
+    await Promise.all([loadHealth(), loadConfig(true), loadJobs(), loadSyncs()]);
     setInterval(() => {
       loadJobs().catch(() => {});
       loadSyncs().catch(() => {});
-    }, 2000);
+      loadConfig(false).catch(() => {});
+    }, 1500);
   }
 
   init();

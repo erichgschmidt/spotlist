@@ -159,6 +159,25 @@ class TestProgressAndSanitization(unittest.TestCase):
         self.assertTrue(event.get("track_skipped"))
         self.assertEqual(event.get("current_track"), "Daft Punk - Digital Love")
 
+    def test_parses_rate_limit_and_track_error_lines(self):
+        rl = parse_progress_line("Your application has reached a rate/request limit. Retry will occur after: 45 s")
+        self.assertTrue(rl.get("rate_limited"))
+        self.assertIn("rate limit", str(rl.get("phase", "")).lower())
+
+        err = parse_progress_line("AudioProviderError: YT-DLP download error - Some Track")
+        self.assertTrue(err.get("track_failed"))
+
+    def test_command_includes_simple_tui_and_print_errors(self):
+        preset = Preset(id="p", name="P")
+        cmd = build_download_command(
+            spotdl_bin="spotdl",
+            url="https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
+            output_dir=Path("/tmp/music"),
+            preset=preset,
+        )
+        self.assertIn("--simple-tui", cmd)
+        self.assertIn("--print-errors", cmd)
+
     def test_sanitizes_folder_names_for_macos(self):
         self.assertEqual(sanitize_folder_name("Road Trip: 2026 / Chill*"), "Road Trip 2026 Chill")
         self.assertEqual(sanitize_folder_name("   "), "Spotify Playlist")

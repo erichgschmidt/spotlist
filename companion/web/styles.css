@@ -332,6 +332,33 @@ h2 {
   transition: width 0.25s ease;
 }
 
+.progress-fill.is-active {
+  background: linear-gradient(90deg, #1db954 0%, #34d399 50%, #1db954 100%);
+  background-size: 200% 100%;
+  animation: spotlist-shimmer 1.8s linear infinite;
+}
+
+@keyframes spotlist-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.live-log-line {
+  margin-top: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: #a7f3d0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.idle-warn {
+  margin-top: 5px;
+  font-size: 12px;
+  color: #fde68a;
+}
+
 .logs-box {
   margin-top: 10px;
   background: #0b0d10;
